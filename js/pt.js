@@ -108,7 +108,7 @@ export class ProjectTracking extends ModuleData {
       .map((p) => ({ id: p.id, code: this.code(p), name: p.name, status: p.status, manager: p.manager }));
   }
 
-  /** Dự án tôi được giao việc MỚI ở cấp đầu: Giám đốc - dự án đã có Trưởng phòng; Trưởng phòng - dự án mình phụ trách. */
+  /** Dự án tôi được giao việc MỚI ở cấp đầu: Giám đốc - mọi dự án đang làm (giao Trưởng phòng phụ trách hoặc thẳng Trưởng nhóm); Trưởng phòng - dự án mình phụ trách. */
   assignableProjects() {
     return this.myProjects().filter((p) => this.rootTaskRole(p.id));
   }
@@ -117,7 +117,7 @@ export class ProjectTracking extends ModuleData {
     const p = this.project(projectId);
     if (projectId === "") return CHAIN[this.user.role] || "";
     if (TERMINAL.has(p.status)) return "";
-    if (this.isDirector) return p.manager ? "dept_head" : "";
+    if (this.isDirector) return p.manager ? "dept_head" : "team_leader";
     if (this.user.role === "dept_head" && this.isManager(p)) return "team_leader";
     return "";
   }
@@ -131,7 +131,7 @@ export class ProjectTracking extends ModuleData {
     if (projectId === "") return people.filter((u) => u.role === next && (this.isDirector || u.supervisor === this.me)).sort(byName);
     if (this.isDirector && !parentId) {
       const manager = this.project(projectId).manager;
-      return people.filter((u) => u.username === manager);
+      return people.filter((u) => (manager && u.username === manager) || u.role === "team_leader").sort((a, b) => (a.username === manager ? 0 : 1) - (b.username === manager ? 0 : 1) || byName(a, b));
     }
     return people.filter((u) => u.role === next).sort(byName);
   }
@@ -140,6 +140,7 @@ export class ProjectTracking extends ModuleData {
   checkAssignee(username, role, p, rootOfDirector) {
     const person = this.directory[username];
     if (!person) throw new UserError(`Người dùng «${username}» không tồn tại hoặc đã bị khóa.`);
+    if (rootOfDirector && person.role === "team_leader") return;                // Giám đốc giao thẳng cho Trưởng nhóm
     if (person.role !== role) throw new UserError(`«${person.full_name}» không đúng cấp để nhận việc này.`);
     if (rootOfDirector && p.manager !== username) throw new UserError("Giám đốc chỉ giao việc cho Trưởng phòng phụ trách dự án này.");
   }

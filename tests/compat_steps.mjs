@@ -124,6 +124,22 @@ if (step === "setup") {
   out.pending = pt.myPending().map((i) => ({ kind: i.kind, ref_id: i.ref_id }));
   out.projects = pt.myProjects().map((p) => ({ id: p.id, status: p.status }));
   out.labels = Object.fromEntries(out.projects.map((p) => [p.id, STAGE_LABELS[p.status]]));
+} else if (step === "pt_assign") {
+  const s = await unlocked();
+  out.error = null;
+  if (args.assignee) {
+    try {
+      const t = await s.editPT((m) => m.createTask(args.project, args.title || "Việc thử", args.assignee));
+      out.result = { id: t.id, assignee: t.assignee, assigner: t.assigner };
+    } catch (e) {
+      out.error = e.message;
+    }
+  }
+  const pt = await s.readPT();
+  out.role = pt.rootTaskRole(args.project);
+  out.candidates = pt.candidates(args.project, null).map((u) => u.username);
+  out.assignable = pt.assignableProjects().map((p) => p.id);
+  out.tasks = pt.myPending().map((i) => ({ kind: i.kind, ref_id: i.ref_id }));
 } else if (step === "fa_do") {
   const s = await unlocked();
   const ops = {
@@ -134,6 +150,8 @@ if (step === "setup") {
     approve: (m, a) => m.approve(a.id),
     return: (m, a) => m.returnVoucher(a.id, a.reason),
     pay: (m, a) => m.markPaid(a.id, a.date || null),
+    pay_many: (m, a) => m.markPaidMany(a.ids, a.date || null),
+    unpay: (m, a) => m.unmarkPaid(a.id, a.reason),
     cancel: (m, a) => m.cancel(a.id, a.reason),
     income: (m, a) => m.saveIncome(a.fields),
     income_cancel: (m, a) => m.cancelIncome(a.id, a.reason),
@@ -142,7 +160,8 @@ if (step === "setup") {
   if (args.op) {
     try {
       const v = await s.editFA((m) => ops[args.op](m, args));
-      out.result = { id: v.id, state: v.state, total: v.total, actions: v.actions };
+      if (args.op === "pay_many") out.batch = { paid: v.paid.map((x) => x.id), skipped: v.skipped };
+      else out.result = { id: v.id, state: v.state, total: v.total, actions: v.actions };
     } catch (e) {
       out.error = e.message;
     }

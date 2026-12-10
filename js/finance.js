@@ -108,7 +108,7 @@ export class FinanceAccounting extends ModuleData {
     const returned = r.state === "draft" && !!r.return_reason;
     let actions = [];
     if (this.isDirector) actions = { pending: ["approve", "return", "cancel"], approved: ["cancel"] }[r.state] || [];
-    else if (this.isAccountant) actions = { draft: ["edit", "submit", "cancel"], pending: ["withdraw", "cancel"], approved: ["pay", "cancel"] }[r.state] || [];
+    else if (this.isAccountant) actions = { draft: ["edit", "submit", "cancel"], pending: ["withdraw", "cancel"], approved: ["pay", "cancel"], paid: ["unpay"] }[r.state] || [];
     return { ...r, state_label: returned ? "Bị trả lại" : STATE_LABELS[r.state], returned, method_label: METHODS[r.method] || r.method, recipient: recipientOf(r), actions };
   }
 
@@ -217,6 +217,33 @@ export class FinanceAccounting extends ModuleData {
     limit.setDate(limit.getDate() + 1);
     if (paid > todayIso(limit)) throw new UserError("Ngày chi không được ở tương lai.");
     return this.move(id, ["approved"], "paid", "Đã chi", paid, { paid_at: paid, paid_by: this.me });
+  }
+
+  /** Ghi «Đã chi» nhiều phiếu một lần (cùng một ngày chi). Phiếu không ghi được thì bỏ qua, các phiếu còn lại vẫn ghi: {paid: [phiếu], skipped: [{id, reason}]}. */
+  markPaidMany(ids, paidDate = null) {
+    this.requireAccountant();
+    const list = [...new Set((ids || []).map((i) => String(i || "").trim()).filter(Boolean))];
+    if (!list.length) throw new UserError("Hãy tích chọn ít nhất một phiếu để ghi đã chi.");
+    if (list.length > 200) throw new UserError("Mỗi lần chỉ ghi tối đa 200 phiếu.");
+    const paid = isoDate(paidDate || todayIso(), "Ngày chi");
+    const limit = new Date();
+    limit.setDate(limit.getDate() + 1);
+    if (paid > todayIso(limit)) throw new UserError("Ngày chi không được ở tương lai.");
+    const done = [], skipped = [];
+    for (const id of list) {
+      try { done.push(this.move(id, ["approved"], "paid", "Đã chi", paid, { paid_at: paid, paid_by: this.me })); } catch (e) {
+        if (!(e instanceof UserError)) throw e;
+        skipped.push({ id, reason: e.message });
+      }
+    }
+    return { paid: done, skipped };
+  }
+
+  /** «Bỏ ghi chi»: đưa phiếu ghi nhầm «Đã chi» về lại «Đã duyệt» (lý do bắt buộc). */
+  unmarkPaid(id, reason) {
+    this.requireAccountant();
+    const r = text(sq(reason), "Lý do bỏ ghi chi", true, 500);
+    return this.move(id, ["paid"], "approved", "Bỏ ghi chi", r, { paid_at: "", paid_by: "" });
   }
 
   cancel(id, reason) {

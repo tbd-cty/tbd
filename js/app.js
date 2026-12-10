@@ -6,13 +6,13 @@ import { CHAIN, ROLE_LABELS, STAGE_LABELS, STATE_LABELS } from "./pt.js";
 import { STATE_LABELS as RC_LABELS, money, parseAmount } from "./receipts.js";
 import { FinanceAccounting, INCOME_KINDS, METHODS as FA_METHODS, key as faKey, parseMoney, recipientTotals } from "./finance.js";
 
-export const VERSION = "2026.11.16";
+export const VERSION = "2026.11.18";
 const $app = document.getElementById("app");
 const $sheet = document.getElementById("sheet");
 const $toast = document.getElementById("toast");
 
 const S = {
-  session: null, setupSession: null, tab: "tasks", taskSeg: "pending", rcSeg: "", data: null, loading: false, loadedAt: 0, error: "",
+  finPick: new Set(), finPayDate: "", session: null, setupSession: null, tab: "tasks", taskSeg: "pending", rcSeg: "", data: null, loading: false, loadedAt: 0, error: "",
 };
 
 // ---------------- tiện ích ----------------
@@ -645,8 +645,9 @@ function openAssign({ projectId, parentId, parentTitle }) {
     const pid = fixed ? projectId : document.getElementById("proj").value;
     let people = [];
     try { people = pt.candidates(pid, parentId); } catch (e) { /* bỏ qua */ }
+    const mixed = new Set(people.map((u) => u.role)).size > 1;
     document.getElementById("people").innerHTML = people.length ? people.map((u) =>
-      `<label><input type="checkbox" value="${esc(u.username)}" ${people.length === 1 ? "checked" : ""}> ${esc(u.full_name)} <span class="meta">(${esc(u.username)})</span></label>`).join("")
+      `<label><input type="checkbox" value="${esc(u.username)}" ${people.length === 1 ? "checked" : ""}> ${esc(u.full_name)} <span class="meta">(${esc(u.username)}${mixed ? ` · ${u.role === "dept_head" ? "Trưởng phòng" : "Trưởng nhóm"}` : ""})</span></label>`).join("")
       : `<p class="hint">Không có người nhận phù hợp.</p>`;
   };
   paint();
@@ -834,7 +835,7 @@ function financeTab() {
   }
   const seg = S.finSeg === "pt" ? "pt" : "pc";
   const head = `<div class="seg"><button data-finseg="pc" class="${seg === "pc" ? "on" : ""}">Phiếu chi</button><button data-finseg="pt" class="${seg === "pt" ? "on" : ""}">Phiếu thu</button></div>`;
-  if (seg === "pc") return `${head}<button class="big-action" id="newVoucher">${ICON.fin}<span>Phiếu chi</span></button>${finSearchBlock(fa.vouchers())}`;
+  if (seg === "pc") return `${head}<button class="big-action" id="newVoucher">${ICON.fin}<span>Phiếu chi</span></button>${finSearchBlock(fa.vouchers(), true)}<div id="paybar" class="paybar ${finPayHtml() ? "" : "hidden"}">${finPayHtml()}</div><div class="paygap"></div>`;
   return `${head}<button class="big-action" id="newIncome">${ICON.fin}<span>Phiếu thu</span></button>${fa.incomes().map(icard).join("") || none}`;
 }
 
@@ -843,10 +844,32 @@ const faKv = (k, v) => (v ? `<div class="kv"><b>${k}:</b> ${esc(v)}</div>` : "")
 // Ô tìm phiếu chi: lọc theo người nhận tiền (và nội dung, số phiếu...), kèm tổng CẦN CHI (đã duyệt, chưa chi) của người đó
 const finMatch = (v, q) => !q || faKey([v.id, v.content, v.recipient, v.payee, v.invoice_no, v.project_label, v.category_name, v.note].join(" ")).includes(faKey(q));
 
-function finListHtml(all, q) {
+function finListHtml(all, q, pick = false) {
   const list = all.filter((v) => finMatch(v, q));
-  return list.length ? list.map((v) => `<button class="card" data-open-voucher="${esc(v.id)}"><div class="tag ${v.returned ? "red" : FA_TAG[v.state]}">${v.id} · ${v.state_label}</div>
-    <div class="title">${esc(v.content)}</div><div class="meta">${money(v.total)} đ · ${esc(v.recipient || "—")} · ${fmtDate(v.date).slice(0, 5)}</div></button>`).join("") : `<p class="empty">Không có phiếu nào.</p>`;
+  const card = (v) => `<button class="card" data-open-voucher="${esc(v.id)}"><div class="tag ${v.returned ? "red" : FA_TAG[v.state]}">${v.id} · ${v.state_label}</div>
+    <div class="title">${esc(v.content)}</div><div class="meta">${money(v.total)} đ · ${esc(v.recipient || "—")} · ${fmtDate(v.date).slice(0, 5)}</div></button>`;
+  // kế toán: phiếu «Đã duyệt» có ô tích ở đầu để ghi đã chi nhiều phiếu một lần
+  const row = (v) => (pick && v.state === "approved" && v.actions.includes("pay")
+    ? `<div class="pickrow"><label class="pick"><input type="checkbox" data-pick="${esc(v.id)}" ${S.finPick.has(v.id) ? "checked" : ""} aria-label="Chọn ${esc(v.id)}"></label>${card(v)}</div>` : card(v));
+  return list.length ? list.map(row).join("") : `<p class="empty">Không có phiếu nào.</p>`;
+}
+
+/** Các phiếu đang tích (chỉ giữ phiếu còn «Đã duyệt»). */
+function finChosen() {
+  const fa = S.data && S.data.fa;
+  if (!fa || !fa.isAccountant) return [];
+  const chosen = fa.vouchers().filter((v) => S.finPick.has(v.id) && v.state === "approved");
+  S.finPick = new Set(chosen.map((v) => v.id));
+  return chosen;
+}
+
+/** Thanh dưới «Đã chọn N phiếu · tổng · ngày chi · Ghi đã chi (N)»; rỗng khi chưa tích phiếu nào. */
+function finPayHtml() {
+  const chosen = finChosen();
+  if (!chosen.length) return "";
+  const total = chosen.reduce((sum, v) => sum + v.total, 0);
+  return `<div class="paysum"><b>Đã chọn ${chosen.length} phiếu · ${money(total)} đ</b><button class="link" id="payclear">Bỏ chọn</button></div>
+    <div class="payrow"><input class="inp" id="paydate" type="date" value="${esc(S.finPayDate || todayIso())}" aria-label="Ngày chi"><button class="btn okc" id="paygo">Ghi đã chi (${chosen.length})</button></div>`;
 }
 
 function finOwedHtml(all, q) {
@@ -859,10 +882,57 @@ function finOwedHtml(all, q) {
   return `${html}</div>`;
 }
 
-function finSearchBlock(all) {
+function finSearchBlock(all, pick = false) {
   const q = S.finQ || "";
   return `<input class="inp" id="finq" type="search" placeholder="Tìm người nhận, nội dung..." autocomplete="off" value="${esc(q)}">
-    <div id="finowed">${finOwedHtml(all, q)}</div><div id="finlist">${finListHtml(all, q)}</div>`;
+    <div id="finowed">${finOwedHtml(all, q)}</div><div id="finlist">${finListHtml(all, q, pick)}</div>`;
+}
+
+function repaintPayBar() {
+  const bar = document.getElementById("paybar");
+  if (!bar) return;
+  const html = finPayHtml();
+  bar.innerHTML = html;
+  bar.classList.toggle("hidden", !html);
+}
+
+$app.addEventListener("change", (ev) => {                                   // tích hoặc bỏ tích một phiếu: chỉ cập nhật thanh dưới, không vẽ lại danh sách
+  const t = ev.target;
+  if (t.dataset && t.dataset.pick) {
+    if (t.checked) S.finPick.add(t.dataset.pick); else S.finPick.delete(t.dataset.pick);
+    repaintPayBar();
+  } else if (t.id === "paydate") S.finPayDate = t.value;
+});
+
+$app.addEventListener("click", (ev) => {
+  const t = ev.target.closest("button");
+  if (!t || !S.session || !S.data || !S.data.fa) return;
+  if (t.id === "payclear") {
+    S.finPick = new Set();
+    document.querySelectorAll("[data-pick]").forEach((el) => { el.checked = false; });
+    repaintPayBar();
+  } else if (t.id === "paygo") payChosen(t);
+});
+
+async function payChosen(button) {
+  const chosen = finChosen();
+  if (!chosen.length) return;
+  const date = (document.getElementById("paydate") || {}).value || todayIso();
+  S.finPayDate = date;
+  const total = chosen.reduce((sum, v) => sum + v.total, 0);
+  const who = recipientTotals(chosen.map((v) => ({ ...v, state: "approved" })), "").slice(0, 6).map((g) => `${g.name}: ${money(g.total)} đ (${g.count})`).join("\n");
+  if (!confirm(`Ghi đã chi ${chosen.length} phiếu, tổng ${money(total)} đ, ngày ${fmtDate(date)}?\n\n${who}`)) return;
+  const ids = chosen.map((v) => v.id), done = busy(button, "Đang ghi...");
+  try {
+    const result = await S.session.editFA((m) => m.markPaidMany(ids, date));
+    for (const v of result.paid) S.finPick.delete(v.id);
+    for (const sk of result.skipped) S.finPick.delete(sk.id);
+    toast(result.skipped.length ? `Đã ghi ${result.paid.length} phiếu. Bỏ qua ${result.skipped.length}: ${result.skipped.map((x) => x.id).join(", ")}` : `Đã ghi chi ${result.paid.length} phiếu.`, result.skipped.length > 0);
+    await refresh(true);                                                    // ô tìm (S.finQ) được giữ nên danh sách vẫn đang lọc theo người nhận
+  } catch (e) {
+    done();
+    toast(friendly(e), true);
+  }
 }
 
 $app.addEventListener("input", (ev) => {                                    // gõ vào ô tìm: chỉ vẽ lại danh sách và tổng, không vẽ lại cả màn hình (giữ bàn phím)
@@ -889,6 +959,7 @@ function openVoucher(id) {
     if (a.includes("edit")) form += `<button class="btn" id="vedit">Sửa và gửi duyệt</button>`;
     if (a.includes("withdraw")) form += `<button class="btn ghost" id="vwithdraw">Rút về nháp</button>`;
     if (a.includes("pay")) form += `<label class="field" for="vpaid">Ngày chi</label><input class="inp" id="vpaid" type="date" value="${todayIso()}"><button class="btn okc" id="vpay">Đã chi</button>`;
+    if (a.includes("unpay")) form += `<button class="btn ghost" id="vunpay">Bỏ ghi chi (ghi nhầm)</button>`;
     if (a.includes("cancel")) form += `<button class="btn ghost" id="vcancel">Hủy phiếu</button>`;
   }
   const hist = (v.history || []).slice().reverse().map((h) => `<div>${fmtTime(h.at)} · ${esc(nm(h.by))}: ${esc(h.event)}${h.note ? ` - ${esc(h.note)}` : ""}</div>`).join("");
@@ -903,6 +974,11 @@ function openVoucher(id) {
   on("vedit", () => { closeSheet(); openVoucherForm({}, v); });
   on("vwithdraw", (ev) => runEdit(ev.target, "Đang lưu...", () => S.session.editFA((m) => m.withdraw(id)), "Đã rút về nháp."));
   on("vpay", (ev) => runEdit(ev.target, "Đang lưu...", () => S.session.editFA((m) => m.markPaid(id, document.getElementById("vpaid").value)), "Đã ghi chi."));
+  on("vunpay", (ev) => {
+    const reason = (prompt("Lý do bỏ ghi chi (ví dụ: ghi nhầm phiếu):") || "").trim();
+    if (!reason) { toast("Hãy nhập lý do.", true); return; }
+    runEdit(ev.target, "Đang lưu...", () => S.session.editFA((m) => m.unmarkPaid(id, reason)), "Đã đưa phiếu về Đã duyệt.");
+  });
   on("vcancel", (ev) => {
     const reason = (prompt("Lý do hủy phiếu:") || "").trim();
     if (!reason) { toast("Hãy nhập lý do hủy.", true); return; }
