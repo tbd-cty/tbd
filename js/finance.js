@@ -3,6 +3,7 @@
 // ghi và hủy phiếu thu. Công nợ, báo cáo, loại chi phí: làm trên máy tính.
 
 import { ModuleData, UserError, can, nowIso, text, todayIso } from "./base.js";
+import { stageRank } from "./pt.js";
 
 export const SPEC = { id: "finance_accounting", schema: 1, label: "Tài chính", collections: { vouchers: "PC", categories: "LC", incomes: "PT", receivables: "PW" } };
 export const STATE_LABELS = { draft: "Nháp", pending: "Chờ duyệt", approved: "Đã duyệt", paid: "Đã chi", cancelled: "Đã hủy" };
@@ -319,10 +320,10 @@ export class FinanceAccounting extends ModuleData {
     return this.incomeView(this.update("incomes", id, { state: "cancelled", cancel_reason: r, history: this.event(record, "Hủy phiếu thu", r) }));
   }
 
-  /** Dự án để chọn khi lập phiếu: chỉ mã, tên và giai đoạn (đọc từ dữ liệu dự án; kế toán không có quyền module Dự án). Dự án còn chạy xếp trước. */
+  /** Dự án để chọn khi lập phiếu: chỉ mã, tên và giai đoạn (đọc từ dữ liệu dự án; kế toán không có quyền module Dự án). Xếp Đang thi công, Đã có PO, Đang lập báo giá, ... (Hủy cuối). */
   static projectLabels(pt) {
     return Object.values(pt.col("projects")).filter((p) => !p.deleted)
-      .map((p) => ({ id: p.id, label: `${pt.code(p)} ${p.name}`, live: p.status !== "lost" }))
-      .sort((a, b) => (a.live === b.live ? (a.label < b.label ? -1 : 1) : a.live ? -1 : 1));
+      .sort((a, b) => stageRank(a.status) - stageRank(b.status) || (a.id < b.id ? 1 : a.id > b.id ? -1 : 0))   // thứ tự hiển thị chung (pt.js), Hủy cuối
+      .map((p) => ({ id: p.id, label: `${pt.code(p)} ${p.name}`, live: p.status !== "lost" }));
   }
 }

@@ -21,6 +21,18 @@ export const STAGE_LABELS = {
   ...(NEW_FLOW ? { quoting: "Đã khảo sát - đang lập báo giá", negotiating: "Đã gửi báo giá", ordered: "Đã có PO", acceptance: "Đã nghiệm thu", lost: "Hủy" } : {}),
 };
 const TERMINAL = new Set(NEW_FLOW ? ["lost"] : ["closed", "lost"]);
+// Thứ tự HIỂN THỊ danh sách dự án (khớp models.DISPLAY_ORDER / sort_projects của máy tính): Đang thi công, Đã có PO, Đang lập báo giá,
+// Đang khảo sát, Đã gửi báo giá, Đã nghiệm thu, (giai đoạn khác), Hủy cuối cùng; cùng giai đoạn thì dự án mới nhất (mã DA-xxxx lớn hơn) trước.
+export const DISPLAY_ORDER = ["construction", "ordered", "quoting", "surveying", "negotiating", "acceptance"];
+export function stageRank(status) {
+  const stage = LEGACY_STAGE_MAP[status] || status;
+  if (stage === "lost") return DISPLAY_ORDER.length + 1;
+  const i = DISPLAY_ORDER.indexOf(stage);
+  return i < 0 ? DISPLAY_ORDER.length : i;
+}
+export function sortProjects(rows, statusKey = "status", idKey = "id") {
+  return [...rows].sort((a, b) => stageRank(a[statusKey]) - stageRank(b[statusKey]) || (a[idKey] < b[idKey] ? 1 : a[idKey] > b[idKey] ? -1 : 0));
+}
 export const CHAIN = { director: "dept_head", dept_head: "team_leader", team_leader: "worker" };
 export const ROLE_LABELS = { director: "Giám đốc", dept_head: "Trưởng phòng", team_leader: "Trưởng nhóm", worker: "Công nhân / Kỹ thuật viên",
   staff: "Nhân viên", purchasing_head: "Trưởng phòng vật tư", purchaser: "Nhân viên mua hàng", storekeeper: "Thủ kho" };
@@ -104,8 +116,8 @@ export class ProjectTracking extends ModuleData {
 
   // ---------------- dự án ----------------
   myProjects() {
-    return this.active("projects", (p) => this.involved(p) && !TERMINAL.has(p.status))
-      .map((p) => ({ id: p.id, code: this.code(p), name: p.name, status: p.status, manager: p.manager }));
+    return sortProjects(this.active("projects", (p) => this.involved(p) && !TERMINAL.has(p.status))
+      .map((p) => ({ id: p.id, code: this.code(p), name: p.name, status: p.status, manager: p.manager })));
   }
 
   /** Dự án tôi được giao việc MỚI ở cấp đầu: Giám đốc - mọi dự án đang làm (giao Trưởng phòng phụ trách hoặc thẳng Trưởng nhóm); Trưởng phòng - dự án mình phụ trách. */
